@@ -36,9 +36,34 @@ def send_message(client, message):
     send_packet(client, message)
 
 
+# ===== 負責人：B（群組聊天、私訊 — Client 端） =====
+MAX_TEXT = 2000  # 單則聊天內容上限（位元組），要和 Server 的設定一致
+
+
+def send_chat(client, command, text):
+    """送出 MSG/PM 前先檢查長度，避免 send_packet 丟 ValueError 讓程式結束。"""
+    if len(text.encode("utf-8")) > MAX_TEXT:
+        print(f"訊息太長（上限約 {MAX_TEXT // 3} 個中文字）")
+        return
+    send_message(client, command)
+
+
 def handle_extra_input(client, message):
     """B/C/D 擴充入口：已處理輸入回傳 True。"""
     # B：一般聊天文字、/w 私訊
+    if message.startswith("/"):
+        # "/w 小明 你好 嗎" → ["/w", "小明", "你好 嗎"]
+        parts = message.split(maxsplit=2)
+        if parts[0] == "/w":
+            if len(parts) < 3:
+                print("用法：/w 暱稱 訊息")
+            else:
+                send_chat(client, f"PM {parts[1]} {parts[2]}", parts[2])
+            return True
+        # 其他 / 開頭的指令不是 B 負責，交給 C、D 的處理（找不到才回傳 False）。
+    else:
+        send_chat(client, f"MSG {message}", message)
+        return True
     # C：/send 檔案傳送
     # D：/game、/guess、/history
     return False
@@ -107,6 +132,8 @@ def main():
 
                 print("=" * 35)
                 print("聊天室功能")
+                print("直接輸入文字  群組聊天")
+                print("/w 暱稱 訊息  私訊")
                 print("/list  查看線上使用者")
                 print("/quit  離開聊天室")
                 print("=" * 35)

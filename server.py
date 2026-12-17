@@ -71,9 +71,59 @@ def broadcast(message, exclude=None):
                 pass
 
 
+# ===== 負責人：B（群組廣播、私訊 — Server 端） =====
+# 單則聊天內容上限（位元組）。必須遠小於 MAX_LINE，
+# 因為 Server 轉送時會在前面加上「[暱稱] 」，加完不能超過單行上限。
+MAX_TEXT = 2000
+
+
+def handle_broadcast(conn, nickname, text):
+    """MSG：把聊天內容轉給所有人（不含發話者，他自己的畫面已有）。"""
+    text = text.strip()
+    if not text:
+        send_message(conn, "ERROR 訊息不可為空")
+    elif len(text.encode("utf-8")) > MAX_TEXT:
+        send_message(conn, "ERROR 訊息過長")
+    else:
+        broadcast(f"[{nickname}] {text}", exclude=conn)
+
+
+def handle_private_message(conn, nickname, args):
+    """PM 對象 內容：只轉給指定使用者，並回覆發話者確認。"""
+    # 暱稱不含空白（登入時已檢查），所以第一個空白前一定是對象暱稱。
+    target, _, text = args.partition(" ")
+    text = text.strip()
+    if not target or not text:
+        send_message(conn, "ERROR 用法：/w 暱稱 訊息")
+        return
+    if len(text.encode("utf-8")) > MAX_TEXT:
+        send_message(conn, "ERROR 訊息過長")
+        return
+    if target == nickname:
+        send_message(conn, "ERROR 不能傳私訊給自己")
+        return
+    target_conn = get_client(target)  # 在 clients_lock 保護下查字典
+    if target_conn is None:
+        send_message(conn, f"ERROR 找不到使用者「{target}」，請用 /list 確認")
+        return
+    try:
+        send_message(target_conn, f"[私訊 來自 {nickname}] {text}")
+    except OSError:
+        # 對方剛好斷線。若不接住，例外會傳到 handle_client 而關掉發話者的連線。
+        send_message(conn, f"ERROR 無法傳給「{target}」，對方可能剛離線")
+        return
+    send_message(conn, f"[私訊 傳給 {target}] {text}")
+
+
 def handle_extra_command(conn, nickname, command, args, reader):
     """B/C/D 功能整合入口：完成處理回傳 True，未處理回傳 False。"""
     # B：MSG、PM（使用 broadcast、get_client、send_message）
+    if command == "MSG":
+        handle_broadcast(conn, nickname, args)
+        return True
+    if command == "PM":
+        handle_private_message(conn, nickname, args)
+        return True
     # C：FILE（以同一 reader 讀取指定長度內容，再使用 send_packet）
     # D：GAME、GUESS、HISTORY（使用自己的遊戲鎖與紀錄鎖）
     return False
