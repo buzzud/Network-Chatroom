@@ -71,7 +71,7 @@ def broadcast(message, exclude=None):
                 pass
 
 
-# ===== 負責人：B（群組廣播、私訊 — Server 端） =====
+# ===== 負責人：周汶宸（群組廣播、私訊 — Server 端） =====
 # 單則聊天內容上限（位元組）。必須遠小於 MAX_LINE，
 # 因為 Server 轉送時會在前面加上「[暱稱] 」，加完不能超過單行上限。
 MAX_TEXT = 2000

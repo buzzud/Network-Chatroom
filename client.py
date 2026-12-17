@@ -36,7 +36,7 @@ def send_message(client, message):
     send_packet(client, message)
 
 
-# ===== 負責人：B（群組聊天、私訊 — Client 端） =====
+# ===== 負責人：周汶宸（群組聊天、私訊 — Client 端） =====
 MAX_TEXT = 2000  # 單則聊天內容上限（位元組），要和 Server 的設定一致
 
 
