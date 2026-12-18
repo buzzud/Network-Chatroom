@@ -115,6 +115,73 @@ def handle_private_message(conn, nickname, args):
     send_message(conn, f"[私訊 傳給 {target}] {text}")
 
 
+# ===== 負責人：胡蘊安（檔案傳輸 — Server 端） =====
+# 協定：Client 先送一行標頭「FILE 對象 大小 檔名」，緊接著送出「大小」個位元組的檔案內容。
+#       Server 讀完全部內容後，以「FILE 發送者 大小 檔名」加上同樣的內容轉給對象。
+# TCP 是沒有訊息邊界的位元組串流，所以一定要先告知大小，接收端才知道檔案內容讀到哪裡結束。
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 單一檔案上限 10 MB（Server 轉送前會先整個放在記憶體）
+MAX_FILENAME = 100                # 檔名長度上限（字元數）
+CHUNK_SIZE = 64 * 1024            # 每次從 Socket 讀取的區塊大小
+
+
+def format_size(size):
+    """把位元組數轉成好讀的單位，例如 1536 → 1.5 KB。"""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / 1024 / 1024:.1f} MB"
+
+
+def read_file_data(reader, size):
+    """從同一個 reader 分段讀取剛好 size 位元組的檔案內容。"""
+    chunks = []
+    remaining = size
+    while remaining > 0:
+        chunk = reader.read(min(CHUNK_SIZE, remaining))
+        if not chunk:
+            # 對方在檔案傳完前就斷線了
+            raise ConnectionError("檔案內容未完整接收，連線中斷")
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def handle_file_transfer(conn, nickname, args, reader):
+    """FILE 對象 大小 檔名：接收完整檔案內容，再轉送給指定對象。"""
+    # "阿華 2048 my file.txt" → ["阿華", "2048", "my file.txt"]（檔名可以含空白，所以放最後）
+    parts = args.split(" ", 2)
+    # 大小不正確就無法得知內容在哪裡結束，後面的資料流已經對不齊，只能關閉連線。
+    if len(parts) < 3 or not (parts[1].isascii() and parts[1].isdigit()):
+        raise ValueError("檔案標頭格式錯誤")
+    target, size, filename = parts[0], int(parts[1]), parts[2]
+    if size > MAX_FILE_SIZE:
+        raise ValueError("檔案超過大小上限")
+
+    # 不論之後能不能轉送，都要先把內容讀完，下一則指令才能被正確解析。
+    data = read_file_data(reader, size)
+
+    if not filename.strip() or len(filename) > MAX_FILENAME:
+        send_message(conn, "ERROR 檔名不合法")
+        return
+    if target == nickname:
+        send_message(conn, "ERROR 不能傳檔案給自己")
+        return
+    target_conn = get_client(target)  # 在 clients_lock 保護下查字典
+    if target_conn is None:
+        send_message(conn, f"ERROR 找不到使用者「{target}」，請用 /list 確認")
+        return
+    try:
+        # send_packet 會在「對方的傳送鎖」內一次送出標頭與內容，
+        # 期間其他執行緒（例如別人的廣播）不會插進來，對方才能正確切出檔案內容。
+        send_packet(target_conn, f"FILE {nickname} {size} {filename}", data)
+    except OSError:
+        send_message(conn, f"ERROR 無法傳給「{target}」，對方可能剛離線")
+        return
+    print(f"{nickname} 傳送檔案「{filename}」給 {target}（{format_size(size)}）")
+    send_message(conn, f"[檔案 傳給 {target}] {filename}（{format_size(size)}）傳送完成")
+
+
 def handle_extra_command(conn, nickname, command, args, reader):
     """B/C/D 功能整合入口：完成處理回傳 True，未處理回傳 False。"""
     # B：MSG、PM（使用 broadcast、get_client、send_message）
@@ -125,6 +192,9 @@ def handle_extra_command(conn, nickname, command, args, reader):
         handle_private_message(conn, nickname, args)
         return True
     # C：FILE（以同一 reader 讀取指定長度內容，再使用 send_packet）
+    if command == "FILE":
+        handle_file_transfer(conn, nickname, args, reader)
+        return True
     # D：GAME、GUESS、HISTORY（使用自己的遊戲鎖與紀錄鎖）
     return False
 
