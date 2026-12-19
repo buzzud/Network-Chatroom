@@ -1,8 +1,10 @@
 
 # 組員：吳奕萱、413262251 周汶宸、413262304 劉品禎、413262330 胡蘊安、413262354
 
+import random
 import socket
 import threading
+from datetime import datetime
 
 HOST = "127.0.0.1"
 PORT = 5000
@@ -86,6 +88,7 @@ def handle_broadcast(conn, nickname, text):
         send_message(conn, "ERROR 訊息過長")
     else:
         broadcast(f"[{nickname}] {text}", exclude=conn)
+        log_chat("MSG", nickname, "*", text)  # D：寫入聊天紀錄
 
 
 def handle_private_message(conn, nickname, args):
@@ -113,6 +116,7 @@ def handle_private_message(conn, nickname, args):
         send_message(conn, f"ERROR 無法傳給「{target}」，對方可能剛離線")
         return
     send_message(conn, f"[私訊 傳給 {target}] {text}")
+    log_chat("PM", nickname, target, text)  # D：寫入聊天紀錄
 
 
 # ===== 負責人：胡蘊安（檔案傳輸 — Server 端） =====
@@ -182,6 +186,167 @@ def handle_file_transfer(conn, nickname, args, reader):
     send_message(conn, f"[檔案 傳給 {target}] {filename}（{format_size(size)}）傳送完成")
 
 
+# ===== 負責人：姓名（猜數字遊戲、聊天紀錄 — Server 端） =====
+# 猜數字：整個聊天室共用一局，誰都可以猜，每次猜完範圍會縮小並廣播給所有人。
+# 聊天紀錄：MSG、PM 成功送出後寫進 chat_log.txt，一行一則，欄位用 Tab 分隔：
+#           時間  種類(MSG/PM)  發話者  對象(MSG 記為 *)  內容
+GAME_MIN = 1
+GAME_MAX = 100
+LOG_FILE = "chat_log.txt"
+HISTORY_DEFAULT = 20  # /history 沒給筆數時回傳幾則
+HISTORY_MAX = 50      # /history 最多回傳幾則
+
+# 遊戲狀態會被多個 Thread 同時讀寫（大家同時猜），所以一律在 game_lock 內存取。
+# answer 為 None 代表目前沒有進行中的遊戲。
+game = {"answer": None, "low": GAME_MIN, "high": GAME_MAX, "count": 0}
+game_lock = threading.Lock()
+# 多個 Thread 可能同時寫入或讀取同一個紀錄檔，log_lock 確保一次只有一個人存取，每行不會交錯。
+log_lock = threading.Lock()
+
+
+def log_chat(kind, sender, target, text):
+    """把一則聊天寫入 chat_log.txt（kind 為 MSG 或 PM，MSG 的 target 記為 *）。"""
+    time_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    text = text.replace("\r", " ")  # 避免內容裡的 \r 被當成換行，讀回來時斷成兩行
+    line = "\t".join([time_text, kind, sender, target, text]) + "\n"
+    try:
+        with log_lock:
+            with open(LOG_FILE, "a", encoding="utf-8") as file:
+                file.write(line)
+    except OSError as error:
+        # 寫檔失敗只印在 Server 畫面，不影響聊天本身。
+        print(f"聊天紀錄寫入失敗：{error}")
+
+
+def read_history(nickname, count):
+    """讀出最後 count 則 nickname 看得到的紀錄：公開訊息，以及和自己有關的私訊。"""
+    with log_lock:
+        try:
+            with open(LOG_FILE, encoding="utf-8") as file:
+                lines = file.readlines()
+        except FileNotFoundError:
+            return []
+    visible = []
+    for line in lines:
+        # 內容放在最後一欄，只切 4 次，內容裡就算有 Tab 也不會被切開。
+        parts = line.rstrip("\n").split("\t", 4)
+        if len(parts) < 5:
+            continue  # 格式不對的行直接略過
+        time_text, kind, sender, target, text = parts
+        if kind == "MSG":
+            visible.append(f"{time_text} [{sender}] {text}")
+        elif kind == "PM" and nickname in (sender, target):
+            # 私訊只給當事人看，別人查紀錄看不到。
+            visible.append(f"{time_text} [私訊 {sender} → {target}] {text}")
+    return visible[-count:]
+
+
+def handle_history(conn, nickname, args):
+    """HISTORY [筆數]：回傳最近的聊天紀錄（預設 20 則，最多 50 則）。"""
+    args = args.strip()
+    if not args:
+        count = HISTORY_DEFAULT
+    elif args.isascii() and args.isdigit() and 1 <= int(args) <= HISTORY_MAX:
+        count = int(args)
+    else:
+        send_message(conn, f"ERROR 用法：/history 或 /history 1～{HISTORY_MAX}")
+        return
+    records = read_history(nickname, count)
+    if not records:
+        send_message(conn, "[紀錄] 目前沒有聊天紀錄")
+        return
+    # 先拿到這條連線的傳送鎖（RLock，可重複進入），整段紀錄送完前，
+    # 別人的廣播不會插進中間，畫面上的紀錄才會連在一起。
+    with clients_lock:
+        lock = send_locks.get(conn)
+    if lock is None:
+        raise ConnectionError("連線已關閉")
+    with lock:
+        send_message(conn, f"===== 最近 {len(records)} 則聊天紀錄 =====")
+        for record in records:
+            send_message(conn, record)
+        send_message(conn, "=" * 30)
+
+
+def start_game(conn, nickname):
+    """GAME：開一局新的猜數字（1～100），廣播給所有人一起猜。"""
+    with game_lock:
+        running = game["answer"] is not None
+        if not running:
+            game.update(answer=random.randint(GAME_MIN, GAME_MAX),
+                        low=GAME_MIN, high=GAME_MAX, count=0)
+        low, high = game["low"], game["high"]
+    # 傳送放在鎖外面：送資料可能會卡住，不能讓其他人因此也不能猜。
+    if running:
+        send_message(conn, f"ERROR 已經有一局在進行中，目前範圍 {low}～{high}")
+        return
+    print(f"{nickname} 開始了猜數字遊戲")
+    broadcast(f"[遊戲] {nickname} 開了一局猜數字（{GAME_MIN}～{GAME_MAX}），"
+              f"輸入 /guess 數字 一起猜！")
+
+
+def stop_game(conn, nickname):
+    """GAME STOP：提前結束目前這一局，並公布答案。"""
+    with game_lock:
+        answer = game["answer"]
+        game["answer"] = None
+    if answer is None:
+        send_message(conn, "ERROR 目前沒有進行中的遊戲，輸入 /game 開新局")
+        return
+    broadcast(f"[遊戲] {nickname} 結束了這一局，答案是 {answer}")
+
+
+def handle_game(conn, nickname, args):
+    """GAME 或 GAME STOP：開新局或結束目前這一局。"""
+    option = args.strip().upper()
+    if not option:
+        start_game(conn, nickname)
+    elif option == "STOP":
+        stop_game(conn, nickname)
+    else:
+        send_message(conn, "ERROR 用法：/game 開新局，/game stop 結束這一局")
+
+
+def handle_guess(conn, nickname, args):
+    """GUESS 數字：在 game_lock 內比對答案、更新範圍，再把結果廣播給所有人。"""
+    args = args.strip()
+    if not (args.isascii() and args.isdigit()):
+        send_message(conn, f"ERROR 用法：/guess {GAME_MIN}～{GAME_MAX} 的整數")
+        return
+    number = int(args)
+    # 「比對答案＋更新範圍」必須在同一把鎖內完成，
+    # 否則兩人同時猜中時，可能兩個人都被判定為贏家。
+    with game_lock:
+        answer = game["answer"]
+        if answer is None:
+            result = "none"
+        elif not game["low"] <= number <= game["high"]:
+            result = "out"
+        else:
+            game["count"] += 1
+            if number == answer:
+                result = "win"
+                game["answer"] = None  # 有人猜中，這局結束
+            elif number > answer:
+                result = "big"
+                game["high"] = number - 1
+            else:
+                result = "small"
+                game["low"] = number + 1
+        low, high, count = game["low"], game["high"], game["count"]
+
+    if result == "none":
+        send_message(conn, "ERROR 目前沒有進行中的遊戲，輸入 /game 開新局")
+    elif result == "out":
+        send_message(conn, f"ERROR 請猜 {low}～{high} 之間的數字")
+    elif result == "win":
+        print(f"{nickname} 猜中了答案 {number}")
+        broadcast(f"[遊戲] {nickname} 猜中了！答案是 {number}，大家一共猜了 {count} 次")
+    else:
+        hint = "太大了" if result == "big" else "太小了"
+        broadcast(f"[遊戲] {nickname} 猜 {number}：{hint}，範圍縮小為 {low}～{high}")
+
+
 def handle_extra_command(conn, nickname, command, args, reader):
     """B/C/D 功能整合入口：完成處理回傳 True，未處理回傳 False。"""
     # B：MSG、PM（使用 broadcast、get_client、send_message）
@@ -196,6 +361,15 @@ def handle_extra_command(conn, nickname, command, args, reader):
         handle_file_transfer(conn, nickname, args, reader)
         return True
     # D：GAME、GUESS、HISTORY（使用自己的遊戲鎖與紀錄鎖）
+    if command == "GAME":
+        handle_game(conn, nickname, args)
+        return True
+    if command == "GUESS":
+        handle_guess(conn, nickname, args)
+        return True
+    if command == "HISTORY":
+        handle_history(conn, nickname, args)
+        return True
     return False
 
 

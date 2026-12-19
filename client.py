@@ -172,6 +172,45 @@ def receive_file(reader, message):
     print(f"已儲存至 {os.path.abspath(path)}")
 
 
+# ===== 負責人：姓名（猜數字遊戲、聊天紀錄 — Client 端） =====
+GAME_MIN = 1      # 猜數字範圍，要和 Server 的設定一致
+GAME_MAX = 100
+HISTORY_MAX = 50  # /history 最多幾則，要和 Server 的設定一致
+
+
+def send_game(client, parts):
+    """/game 開新局；/game stop 結束這一局並公布答案。"""
+    if len(parts) == 1:
+        send_message(client, "GAME")
+    elif len(parts) == 2 and parts[1].lower() == "stop":
+        send_message(client, "GAME STOP")
+    else:
+        print("用法：/game 開新局，/game stop 結束這一局")
+
+
+def send_guess(client, parts):
+    """/guess 數字：先在 Client 檢查是不是範圍內的整數，再送出 GUESS。"""
+    if len(parts) != 2 or not (parts[1].isascii() and parts[1].isdigit()):
+        print(f"用法：/guess {GAME_MIN}～{GAME_MAX} 的整數")
+        return
+    number = int(parts[1])
+    if not GAME_MIN <= number <= GAME_MAX:
+        print(f"請輸入 {GAME_MIN}～{GAME_MAX} 之間的數字")
+        return
+    send_message(client, f"GUESS {number}")
+
+
+def send_history(client, parts):
+    """/history [筆數]：向 Server 要最近的聊天紀錄（不給筆數就是 20 則）。"""
+    if len(parts) == 1:
+        send_message(client, "HISTORY")
+    elif (len(parts) == 2 and parts[1].isascii() and parts[1].isdigit()
+          and 1 <= int(parts[1]) <= HISTORY_MAX):
+        send_message(client, f"HISTORY {int(parts[1])}")
+    else:
+        print(f"用法：/history 或 /history 1～{HISTORY_MAX}")
+
+
 def handle_extra_input(client, message):
     """B/C/D 擴充入口：已處理輸入回傳 True。"""
     # B：一般聊天文字、/w 私訊
@@ -197,6 +236,15 @@ def handle_extra_input(client, message):
             send_file(client, parts[1], parts[2])
         return True
     # D：/game、/guess、/history
+    if parts[0] == "/game":
+        send_game(client, parts)
+        return True
+    if parts[0] == "/guess":
+        send_guess(client, parts)
+        return True
+    if parts[0] == "/history":
+        send_history(client, parts)
+        return True
     return False
 
 
@@ -269,6 +317,9 @@ def main():
                 print("直接輸入文字  群組聊天")
                 print("/w 暱稱 訊息  私訊")
                 print("/send 暱稱 檔案路徑  傳送檔案（上限 10 MB）")
+                print("/game  開一局猜數字（/game stop 結束）")
+                print("/guess 數字  猜數字")
+                print("/history [筆數]  查看聊天紀錄")
                 print("/list  查看線上使用者")
                 print("/quit  離開聊天室")
                 print("=" * 35)
