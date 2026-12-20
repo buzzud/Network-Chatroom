@@ -1,11 +1,12 @@
 
-# 組員：吳奕萱、413262251 周汶宸、413262304 劉品禎、413262330 胡蘊安、413262354
-
+# 組員：吳奕萱 413262251、周汶宸 413262304、劉品禎 413262330 、 胡蘊安 413262354
 import random
 import socket
 import threading
 from datetime import datetime
 
+# ===== 負責人：吳奕萱（Server 核心、TCP Socket 與共用連線管理 — Server 端） =====
+# 負責建立 Server 的連線環境，管理所有已登入使用者、Socket 與執行緒鎖。
 HOST = "127.0.0.1"
 PORT = 5000
 MAX_LINE = 8192
@@ -16,6 +17,8 @@ send_locks = {}
 clients_lock = threading.Lock()
 
 
+# ===== 負責人：吳奕萱（TCP 訊息收發與共用通訊工具 — Server 端） =====
+# 提供各組員共用的訊息讀取、傳送、線上使用者查詢及廣播工具。
 def read_message(reader):
     """從 TCP 串流讀取一則以換行分隔的 UTF-8 訊息。"""
     data = reader.readline(MAX_LINE + 1)
@@ -186,7 +189,7 @@ def handle_file_transfer(conn, nickname, args, reader):
     send_message(conn, f"[檔案 傳給 {target}] {filename}（{format_size(size)}）傳送完成")
 
 
-# ===== 負責人：姓名（猜數字遊戲、聊天紀錄 — Server 端） =====
+# ===== 負責人：劉品禎（猜數字遊戲、聊天紀錄 — Server 端） =====
 # 猜數字：整個聊天室共用一局，誰都可以猜，每次猜完範圍會縮小並廣播給所有人。
 # 聊天紀錄：MSG、PM 成功送出後寫進 chat_log.txt，一行一則，欄位用 Tab 分隔：
 #           時間  種類(MSG/PM)  發話者  對象(MSG 記為 *)  內容
@@ -373,6 +376,8 @@ def handle_extra_command(conn, nickname, command, args, reader):
     return False
 
 
+# ===== 負責人：吳奕萱（Client 連線處理、登入、暱稱管理、線上名單與離線清理 — Server 端） =====
+# 每一個 Client 連線都由獨立 Thread 執行此函式。
 def handle_client(conn, addr):
     nickname = None
     announced = False
@@ -467,6 +472,7 @@ def handle_client(conn, addr):
         print(f"Client 已斷線：{addr}")
 
 
+# ===== 負責人：吳奕萱（Server Socket 建立、監聽、accept() 與多執行緒啟動 — Server 端） =====
 def main():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
         server.bind((HOST, PORT))
