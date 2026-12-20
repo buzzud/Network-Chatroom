@@ -1,5 +1,5 @@
 
-# 組員：吳奕萱、413262251 周汶宸、413262304 劉品禎、413262330 胡蘊安、413262354
+# 組員：吳奕萱 413262251、周汶宸 413262304、劉品禎 413262330 、 胡蘊安 413262354
 
 import os
 import socket
@@ -11,6 +11,8 @@ MAX_LINE = 8192
 send_lock = threading.Lock()
 
 
+# ===== 負責人：吳奕萱（Client TCP 訊息收發與共用通訊工具 — Client 端） =====
+# 提供登入流程及其他組員功能共用的 TCP 訊息讀取與傳送工具。
 def read_message(reader):
     data = reader.readline(MAX_LINE + 1)
     if not data:
@@ -172,7 +174,7 @@ def receive_file(reader, message):
     print(f"已儲存至 {os.path.abspath(path)}")
 
 
-# ===== 負責人：姓名（猜數字遊戲、聊天紀錄 — Client 端） =====
+# ===== 負責人：劉品禎（猜數字遊戲、聊天紀錄 — Client 端） =====
 GAME_MIN = 1      # 猜數字範圍，要和 Server 的設定一致
 GAME_MAX = 100
 HISTORY_MAX = 50  # /history 最多幾則，要和 Server 的設定一致
@@ -257,6 +259,8 @@ def handle_extra_message(reader, message):
     return False
 
 
+# ===== 負責人：吳奕萱（背景接收 Thread 與系統通知 — Client 端） =====
+# 背景執行緒持續接收 Server 的登入、離線及其他系統訊息。
 def receive_messages(reader, stopped):
     # 登入後只有此背景執行緒可以讀取 Socket 資料。
     try:
@@ -282,6 +286,8 @@ def receive_messages(reader, stopped):
         stopped.set()
 
 
+# ===== 負責人：吳奕萱（Client Socket 連線、登入、暱稱重試、線上名單查詢與登出 — Client 端） =====
+# 負責連線 Server、處理登入回覆，並啟動背景接收執行緒。
 def main():
     stopped = threading.Event()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as client:
